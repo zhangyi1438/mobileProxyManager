@@ -1,15 +1,25 @@
-name: Android CI Build
+name: Android CI & Release
 
 on:
   push:
     branches: [ main, master ]
+    tags:
+      - 'v*'
   pull_request:
     branches: [ main, master ]
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: '可选：手动发布的 Release 标签（例如 v1.0.0）'
+        required: false
+        default: ''
+
+permissions:
+  contents: write
 
 jobs:
   build:
-    name: Test & Build Debug APK
+    name: Test, Build & Release APK
     runs-on: ubuntu-latest
 
     steps:
@@ -36,6 +46,31 @@ jobs:
         with:
           gradle-version: '8.9'
 
+      - name: Prepare Release Keystore
+        run: |
+          KEYSTORE_PATH="$RUNNER_TEMP/portguard-release.jks"
+          if [ -n "${{ secrets.KEYSTORE_BASE64 }}" ]; then
+            echo "${{ secrets.KEYSTORE_BASE64 }}" | base64 -d > "$KEYSTORE_PATH"
+            echo "KEYSTORE_FILE=$KEYSTORE_PATH" >> "$GITHUB_ENV"
+            echo "KEYSTORE_PASSWORD=${{ secrets.KEYSTORE_PASSWORD }}" >> "$GITHUB_ENV"
+            echo "KEY_ALIAS=${{ secrets.KEY_ALIAS }}" >> "$GITHUB_ENV"
+            echo "KEY_PASSWORD=${{ secrets.KEY_PASSWORD }}" >> "$GITHUB_ENV"
+          else
+            keytool -genkeypair -v \
+              -keystore "$KEYSTORE_PATH" \
+              -storepass "portguard123" \
+              -alias "portguard" \
+              -keypass "portguard123" \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -dname "CN=PortGuard, OU=Mobile, O=PortGuard, L=Local, ST=Local, C=CN"
+            echo "KEYSTORE_FILE=$KEYSTORE_PATH" >> "$GITHUB_ENV"
+            echo "KEYSTORE_PASSWORD=portguard123" >> "$GITHUB_ENV"
+            echo "KEY_ALIAS=portguard" >> "$GITHUB_ENV"
+            echo "KEY_PASSWORD=portguard123" >> "$GITHUB_ENV"
+          fi
+
       - name: Run Unit Tests
         run: |
           set -o pipefail
@@ -46,19 +81,62 @@ jobs:
             exit 1
           fi
 
-      - name: Build Debug APK
+      - name: Build Debug & Release APKs
         run: |
           set -o pipefail
-          if ! gradle assembleDebug --console=plain 2>&1 | tee build.log; then
+          if ! gradle assembleDebug assembleRelease --console=plain 2>&1 | tee build.log; then
             grep -E "^e: |FAILURE:|> Task .* FAILED|Caused by:" build.log | head -n 20 | while IFS= read -r line; do
               echo "::error::$line"
             done
             exit 1
           fi
 
-      - name: Upload Debug APK Artifact
+      - name: Prepare Versioned APK Files
+        id: apks
+        run: |
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            TAG="${GITHUB_REF#refs/tags/}"
+          elif [ -n "${{ github.event.inputs.release_tag }}" ]; then
+            TAG="${{ github.event.inputs.release_tag }}"
+          else
+            TAG="dev-${GITHUB_SHA::7}"
+          fi
+          mkdir -p dist
+          cp app/build/outputs/apk/release/app-release.apk "dist/PortGuard-${TAG}-release.apk"
+          cp app/build/outputs/apk/debug/app-debug.apk "dist/PortGuard-${TAG}-debug.apk"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          ls -lh dist/
+
+      - name: Upload APK Artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: PortGuard-debug-apk
-          path: app/build/outputs/apk/debug/*.apk
+          name: PortGuard-${{ steps.apks.outputs.tag }}-apks
+          path: dist/*.apk
           if-no-files-found: error
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v') || github.event.inputs.release_tag != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="${{ steps.apks.outputs.tag }}"
+          {
+            echo "## 端口卫士 PortGuard Android Release ($TAG)"
+            echo ""
+            echo "### 功能特性"
+            echo "- **本机端口监控与使用详情**：展示端口、协议（TCP/UDP/IPv4/IPv6）、状态、PID/UID、应用归属、收发流量与高风险端口识别。"
+            echo "- **混合双引擎控制**：支持 **免 Root 本地 VPN 防火墙** 与 **Root iptables/ip6tables** 模式自由切换。"
+            echo "- **端口开放/拦截规则管理**：支持单端口、端口范围、方向、按应用包名规则、黑/白名单全局策略以及 JSON 导入导出。"
+            echo "- **实时连接与拦截日志**：持久化记录拦截与放行连接事件。"
+            echo ""
+            echo "### 下载安装"
+            echo "- **推荐**：下载 \`PortGuard-${TAG}-release.apk\`（已开启 R8 优化并签名，体积更小）直接安装到 Android 8.0+ 手机。"
+            echo "- 调试版：\`PortGuard-${TAG}-debug.apk\`。"
+          } > release_notes.md
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/*.apk --clobber
+          else
+            gh release create "$TAG" dist/*.apk \
+              --title "PortGuard $TAG" \
+              --notes-file release_notes.md
+          fi

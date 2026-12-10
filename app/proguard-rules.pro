@@ -1,5 +1,5 @@
 # Keep Kotlin serialization models
--keepattributes *Annotation*, InnerClasses
+-keepattributes *Annotation*, InnerClasses, Signature
 -dontnote kotlinx.serialization.AnnotationsKt
 -keepclassmembers class kotlinx.serialization.json.** {
     *** Companion;
@@ -14,3 +14,6 @@
 -keepclasseswithmembers class com.portguard.app.model.** {
     kotlinx.serialization.KSerializer serializer(...);
 }
+
+# Keep Room entities & DAOs
+-keep class com.portguard.app.data.local.** { *; }

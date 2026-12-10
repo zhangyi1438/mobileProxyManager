@@ -47,7 +47,7 @@ class RootPortInspector {
     }
 
     /**
-     * Best-effort non-root read of `/proc/net/*`.
+     * Best-effort non-root read of `/proc/net/{tcp,tcp6,udp,udp6}`.
      * Works on Android 8-9 and certain custom ROMs; blocked by SELinux on Android 10+.
      */
     suspend fun inspectProcNetNonRoot(): List<PortUsageInfo> = withContext(Dispatchers.IO) {

@@ -1,0 +1,5 @@
+<resources>
+    <string name="app_name">端口卫士 PortGuard</string>
+    <string name="vpn_channel_name">端口防护服务</string>
+    <string name="vpn_channel_desc">用于保持本机免 Root 端口防火墙与流量监控运行</string>
+</resources>
